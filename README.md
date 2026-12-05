@@ -9,46 +9,59 @@ It uses only the Python standard library (Python 3.9+), so there is nothing to i
 
 ## Run with HTTPS
 
-The server only starts with a TLS certificate. You need a domain name that points at the
-server, and a certificate for it. With [certbot](https://certbot.eff.org/) (free, from
-Let's Encrypt), while nothing else is using port 80:
+The server refuses to run on a public address without HTTPS. There are two ways to provide it.
+Both need a domain name whose DNS record points at this computer's public IP address, with
+ports 80 and 443 reaching the computer (forwarded on the router, allowed in the firewall).
+
+### Option 1: Caddy (simplest)
+
+[Caddy](https://caddyserver.com/) sits in front of the server, and gets and renews the
+certificate by itself.
+
+1. Put your domain name in `Caddyfile`.
+2. Start this server in proxy mode. It then listens only on `127.0.0.1:8000`:
+
+   ```bash
+   BEHIND_PROXY=1 ADMIN_PASSWORD='choose-a-long-password' python3 server.py
+   ```
+
+3. In the same folder, start Caddy:
+
+   ```bash
+   caddy run
+   ```
+
+**On Windows:** download `caddy.exe` into this folder, edit `Caddyfile` and the password line
+at the top of `start.bat` in Notepad, then double-click `start.bat`. It starts both programs.
+Keep your edited `start.bat` to yourself, because it contains the password.
+
+### Option 2: your own certificate files
+
+If you have the certificate and its private key as PEM files, the server can use them directly
+(ports 443 and 80 need root on Linux):
 
 ```bash
-sudo certbot certonly --standalone -d booth.example.com
-```
-
-Then start the server (ports 443 and 80 need root):
-
-```bash
-sudo TLS_CERT=/etc/letsencrypt/live/booth.example.com/fullchain.pem \
-     TLS_KEY=/etc/letsencrypt/live/booth.example.com/privkey.pem \
+sudo TLS_CERT=/path/to/fullchain.pem TLS_KEY=/path/to/privkey.pem \
      ADMIN_PASSWORD='choose-a-long-password' \
      PORT=443 HTTP_PORT=80 \
      python3 server.py
 ```
 
-- Guests use `https://booth.example.com/`
-- The photographer uses `https://booth.example.com/admin`
+The server reads the certificate when it starts, so restart it after each renewal.
 
-Certificates from Let's Encrypt last 90 days. The server reads the certificate when it
-starts, so restart it after each renewal.
-
-## Windows
-
-Edit `start.bat` in Notepad (right-click, Edit): set `ADMIN_PASSWORD` and the two
-certificate paths at the top, save, then double-click it. Keep your edited copy to
-yourself, because it contains the password.
+Either way, guests use `https://your-domain/` and the photographer uses `https://your-domain/admin`.
 
 ## Settings
 
 | Variable         | Default                | Purpose |
 |------------------|------------------------|---------|
-| `TLS_CERT`       | (required)             | Certificate file (full chain, PEM). |
-| `TLS_KEY`        | (required)             | Private key file (PEM). |
+| `BEHIND_PROXY`   | off                    | `1` when Caddy (or another reverse proxy on this machine) provides HTTPS. |
+| `TLS_CERT`       |                        | Certificate file (full chain, PEM), for option 2. |
+| `TLS_KEY`        |                        | Private key file (PEM), for option 2. |
 | `ADMIN_PASSWORD` | random, printed at start | Password for `/admin`. Set it, or a new one is generated on every start. |
-| `PORT`           | `8443`                 | HTTPS port. |
+| `PORT`           | `8443` (`8000` behind a proxy) | Port to listen on. |
 | `HTTP_PORT`      | off                    | If set, a plain-HTTP port that only redirects to HTTPS. |
-| `HOST`           | `0.0.0.0`              | Address to listen on. |
+| `HOST`           | `0.0.0.0` (`127.0.0.1` behind a proxy) | Address to listen on. |
 | `CSV_PATH`       | `data/submissions.csv` | Where submissions are stored. |
 | `INSECURE_HTTP`  | off                    | `1` runs without HTTPS. For testing on your own machine only. |
 

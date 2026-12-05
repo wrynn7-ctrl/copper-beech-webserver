@@ -24,8 +24,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
-HOST = os.environ.get("HOST", "0.0.0.0")
-PORT = int(os.environ.get("PORT", "8443"))
+# BEHIND_PROXY=1: a reverse proxy on this machine (such as Caddy) provides HTTPS and passes
+# requests to this server over plain HTTP on the loopback address.
+BEHIND_PROXY = os.environ.get("BEHIND_PROXY") == "1"
+HOST = os.environ.get("HOST", "127.0.0.1" if BEHIND_PROXY else "0.0.0.0")
+PORT = int(os.environ.get("PORT", "8000" if BEHIND_PROXY else "8443"))
 HTTP_PORT = os.environ.get("HTTP_PORT")  # optional plain-HTTP port that only redirects to HTTPS
 TLS_CERT = os.environ.get("TLS_CERT")
 TLS_KEY = os.environ.get("TLS_KEY")
@@ -59,7 +62,8 @@ FIELDS = [
 FIELD_NAMES = [f["name"] for f in FIELDS]
 CSV_COLUMNS = ["id", "submitted_at"] + FIELD_NAMES
 
-USE_TLS = bool(TLS_CERT and TLS_KEY)
+USE_TLS = bool(TLS_CERT and TLS_KEY) and not BEHIND_PROXY
+VISITORS_USE_HTTPS = USE_TLS or BEHIND_PROXY
 
 # --------------------------------------------------------------------------- CSV storage
 
@@ -378,6 +382,13 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- helpers
 
+    def address_string(self):
+        """The visitor's address. Behind the proxy, that is the last address the proxy recorded."""
+        forwarded = self.headers.get("X-Forwarded-For") if BEHIND_PROXY and hasattr(self, "headers") else None
+        if forwarded:
+            return forwarded.split(",")[-1].strip()
+        return self.client_address[0]
+
     def _send(self, status, data, content_type="text/html; charset=utf-8", headers=()):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -389,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; "
             "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         )
-        if USE_TLS:
+        if VISITORS_USE_HTTPS:
             self.send_header("Strict-Transport-Security", "max-age=31536000")
         if self.path.startswith("/admin"):
             self.send_header("Cache-Control", "no-store")
@@ -420,7 +431,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _session_cookie(self, token, max_age):
         return ("Set-Cookie", f"session={token}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age={max_age}"
-                              f"{'; Secure' if USE_TLS else ''}")
+                              f"{'; Secure' if VISITORS_USE_HTTPS else ''}")
 
     def _session(self):
         cookie = SimpleCookie()
@@ -494,7 +505,7 @@ class Handler(BaseHTTPRequestHandler):
         self._redirect("/thanks")  # so that reloading the page does not submit the form again
 
     def _post_login(self):
-        address = self.client_address[0]
+        address = self.address_string()
         if login_blocked(address):
             self._html(429, render_login("Too many failed attempts. Wait a few minutes and try again."))
             return
@@ -553,10 +564,14 @@ class Server(ThreadingHTTPServer):
 def main():
     global ADMIN_PASSWORD
 
-    if not USE_TLS and not INSECURE_HTTP:
+    if BEHIND_PROXY and HOST not in ("127.0.0.1", "::1", "localhost"):
+        sys.exit("With BEHIND_PROXY=1 the server must listen on 127.0.0.1, so visitors can only reach it "
+                 "through the proxy. Remove the HOST setting.")
+    if not VISITORS_USE_HTTPS and not INSECURE_HTTP:
         sys.exit(
-            "HTTPS is required: set TLS_CERT and TLS_KEY to your certificate and private key files.\n"
-            "See README.md. (For local testing only, INSECURE_HTTP=1 runs without HTTPS.)"
+            "HTTPS is required: either set BEHIND_PROXY=1 and run Caddy in front of this server, or set\n"
+            "TLS_CERT and TLS_KEY to your certificate and private key files. See README.md.\n"
+            "(For local testing only, INSECURE_HTTP=1 runs without HTTPS.)"
         )
     if not ADMIN_PASSWORD:
         ADMIN_PASSWORD = secrets.token_urlsafe(12)
@@ -569,6 +584,8 @@ def main():
         context.load_cert_chain(TLS_CERT, TLS_KEY)
         # Handshake in the per-connection thread, so one slow client cannot stall the server.
         server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    elif BEHIND_PROXY:
+        print("Expecting a reverse proxy (such as Caddy) to provide HTTPS and forward requests here.")
     else:
         print("WARNING: running without HTTPS (INSECURE_HTTP=1). Do not use this on a public network.")
 

@@ -1,24 +1,22 @@
 @echo off
 rem ============================================================
 rem  Photo booth server - Windows start script
-rem  Edit the settings below in Notepad, save, then double-click.
+rem
+rem  Before the first run:
+rem   1. Set the password on the ADMIN_PASSWORD line below.
+rem   2. Put your domain name in the file called Caddyfile.
+rem   3. Put caddy.exe in this folder (from caddyserver.com/download).
+rem  Then double-click this file.
 rem ============================================================
 
 rem  The photographer's password for the /admin page.
 rem  Put it between the = and the closing quote. Do not use the %% character.
 set "ADMIN_PASSWORD=CHANGE-ME"
 
-rem  Your certificate files (PEM format).
-set "TLS_CERT=C:\certs\booth.example.com-chain.pem"
-set "TLS_KEY=C:\certs\booth.example.com-key.pem"
-
-rem  Ports: 443 is HTTPS; 80 only redirects visitors to HTTPS.
-set "PORT=443"
-set "HTTP_PORT=80"
-
 rem ================= end of settings ==========================
 
 cd /d "%~dp0"
+set "BEHIND_PROXY=1"
 
 if "%ADMIN_PASSWORD%"=="CHANGE-ME" (
     echo You have not set a password yet.
@@ -27,16 +25,21 @@ if "%ADMIN_PASSWORD%"=="CHANGE-ME" (
     pause
     exit /b 1
 )
-if not exist "%TLS_CERT%" (
-    echo Certificate file not found: %TLS_CERT%
-    echo Edit start.bat and set TLS_CERT and TLS_KEY to your certificate files.
+findstr /c:"booth.example.com {" Caddyfile >nul 2>nul
+if not errorlevel 1 (
+    echo The Caddyfile still has the example domain name.
+    echo Open the file called Caddyfile in Notepad and replace booth.example.com with your domain.
     echo.
     pause
     exit /b 1
 )
-if not exist "%TLS_KEY%" (
-    echo Private key file not found: %TLS_KEY%
-    echo Edit start.bat and set TLS_CERT and TLS_KEY to your certificate files.
+
+set "CADDY="
+if exist "%~dp0caddy.exe" set "CADDY=%~dp0caddy.exe"
+if not defined CADDY where caddy >nul 2>nul && set "CADDY=caddy"
+if not defined CADDY (
+    echo caddy.exe was not found.
+    echo Download it from https://caddyserver.com/download and put caddy.exe in this folder.
     echo.
     pause
     exit /b 1
@@ -45,10 +48,12 @@ if not exist "%TLS_KEY%" (
 set "PY=python"
 where py >nul 2>nul && set "PY=py -3"
 
-echo Starting the photo booth server. Leave this window open. Press Ctrl+C to stop.
+echo Starting Caddy (HTTPS) in a second window, and the photo booth server in this one.
+echo Leave both windows open. To stop, close both.
 echo.
+start "Caddy - HTTPS for the photo booth" "%CADDY%" run
 %PY% server.py
 
 echo.
-echo The server has stopped.
+echo The server has stopped. Close the Caddy window too.
 pause
