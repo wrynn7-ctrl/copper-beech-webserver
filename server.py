@@ -49,11 +49,6 @@ FIELDS = [
     {"name": "name", "label": "Name", "type": "text", "required": True, "max": 200, "autocomplete": "name"},
     {"name": "email", "label": "Email", "type": "email", "required": True, "max": 200, "autocomplete": "email"},
     {"name": "phone", "label": "Phone number", "type": "tel", "required": True, "max": 30, "autocomplete": "tel"},
-    {"name": "street_address", "label": "Street address", "type": "text", "required": True, "max": 200,
-     "autocomplete": "street-address"},
-    {"name": "town", "label": "Town", "type": "text", "required": True, "max": 100, "autocomplete": "address-level2"},
-    {"name": "zip_code", "label": "Zip code", "type": "text", "required": True, "max": 10,
-     "autocomplete": "postal-code"},
 ] + [
     {"name": f"picture_{n}", "label": f"Picture # {n}", "type": "text", "required": False, "max": 20, "picture": True}
     for n in range(1, PICTURE_COUNT + 1)
@@ -167,8 +162,6 @@ def validate_submission(form):
             re.fullmatch(r"[0-9+()\-. x]+", value) and sum(c.isdigit() for c in value) >= 7
         ):
             errors.append("Phone number must be a valid phone number.")
-        elif f["name"] == "zip_code" and value and not re.fullmatch(r"\d{5}(-\d{4})?", value):
-            errors.append("Zip code must be 5 digits (or ZIP+4, like 12345-6789).")
     return values, errors
 
 
@@ -243,7 +236,6 @@ th, td { padding: .3rem .35rem; text-align: left; white-space: nowrap; border-bo
 th { position: sticky; top: 0; background: Canvas; }
 td input[type=text] { padding: .3rem .4rem; border-radius: 4px; min-width: 9rem; }
 td.pic input[type=text] { min-width: 5rem; width: 5rem; }
-td.narrow input[type=text] { min-width: 6rem; width: 6rem; }
 td input[type=checkbox] { width: auto; }
 tr.deleting td { opacity: .45; }
 """
@@ -333,7 +325,7 @@ def render_admin(rows, csrf, saved=False):
         rid = esc(r["id"])
         cells = [f"<td>{rid}</td>", f"<td>{esc(r['submitted_at'][:16].replace('T', ' '))}</td>"]
         for f in FIELDS:
-            cls = "pic" if f.get("picture") else "narrow" if f["name"] == "zip_code" else ""
+            cls = "pic" if f.get("picture") else ""
             cells.append(
                 f'<td class="{cls}"><input type="text" name="r{rid}.{f["name"]}" maxlength="{f["max"]}" '
                 f'aria-label="{esc(f["label"])}" value="{esc(r[f["name"]])}"></td>'

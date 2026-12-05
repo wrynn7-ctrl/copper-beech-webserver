@@ -1,7 +1,7 @@
 # copper-beech-webserver
 
-A photo booth sign-up server. Guests fill in a public form (name, email, phone number,
-street address, town, zip code and up to five picture numbers). Each submission is saved
+A photo booth sign-up server. Guests fill in a public form (name, email, phone number
+and up to five picture numbers). Each submission is saved
 as a row in a CSV file. The photographer signs in at `/admin` to see the rows as a table,
 edit any cell, delete rows, search by picture number and download the CSV.
 
