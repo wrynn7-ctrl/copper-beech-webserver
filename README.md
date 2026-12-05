@@ -31,9 +31,11 @@ certificate by itself.
    caddy run
    ```
 
-**On Windows:** download `caddy.exe` into this folder, edit `Caddyfile` and the password line
-at the top of `start.bat` in Notepad, then double-click `start.bat`. It starts both programs.
-Keep your edited `start.bat` to yourself, because it contains the password.
+**On Windows:** download `caddy.exe` into this folder, edit `Caddyfile` in Notepad, then
+double-click `start.bat`. It starts both programs. The first time, it asks you to choose the
+photographer's password and saves it in `password.txt` in this folder. That file is ignored
+by git, so the password stays on the server and is never sent to GitHub. To change the
+password, edit `password.txt` (one line, nothing else) or delete it to be asked again.
 
 ### Option 2: your own certificate files
 
