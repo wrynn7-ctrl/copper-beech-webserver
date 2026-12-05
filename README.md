@@ -33,6 +33,12 @@ sudo TLS_CERT=/etc/letsencrypt/live/booth.example.com/fullchain.pem \
 Certificates from Let's Encrypt last 90 days. The server reads the certificate when it
 starts, so restart it after each renewal.
 
+## Windows
+
+Edit `start.bat` in Notepad (right-click, Edit): set `ADMIN_PASSWORD` and the two
+certificate paths at the top, save, then double-click it. Keep your edited copy to
+yourself, because it contains the password.
+
 ## Settings
 
 | Variable         | Default                | Purpose |
