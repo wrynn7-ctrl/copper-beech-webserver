@@ -14,6 +14,9 @@ rem  data folder is never sent to GitHub.
 rem  To change the password later, double-click set-password.bat.
 rem ============================================================
 
+rem  Folder of finished pictures shown on the admin page (View photos).
+set "PHOTOS_DIR=F:\Photos - Edited\2026 Santa - Edited\2026 - Santa - Small"
+
 cd /d "%~dp0"
 set "BEHIND_PROXY=1"
 

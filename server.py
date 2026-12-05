@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote, unquote
 
 # BEHIND_PROXY=1: a reverse proxy on this machine (such as Caddy) provides HTTPS and passes
 # requests to this server over plain HTTP on the loopback address.
@@ -37,6 +37,10 @@ TLS_KEY = os.environ.get("TLS_KEY")
 INSECURE_HTTP = os.environ.get("INSECURE_HTTP") == "1"  # local testing only
 # Holds a salted hash of the admin password, never the password itself. Kept out of git (data/ is ignored).
 PASSWORD_FILE = Path(os.environ.get("PASSWORD_FILE", Path(__file__).parent / "data" / "admin_password.hash"))
+# Folder of finished pictures shown to the photographer at /admin/photos. Nothing is shown if unset.
+PHOTOS_DIR = os.environ.get("PHOTOS_DIR")
+PHOTO_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+               ".gif": "image/gif", ".webp": "image/webp"}
 CSV_PATH = Path(os.environ.get("CSV_PATH", Path(__file__).parent / "data" / "submissions.csv"))
 
 MAX_FORM_BYTES = 64 * 1024
@@ -139,6 +143,20 @@ def csv_bytes():
     with _csv_lock:
         _load_rows()  # make sure the file exists in the current format
         return CSV_PATH.read_bytes() if CSV_PATH.exists() else (",".join(CSV_COLUMNS) + "\r\n").encode()
+
+
+# --------------------------------------------------------------------------- photos
+
+def list_photos():
+    """Names of the picture files in PHOTOS_DIR, in natural order. None if the folder is unavailable."""
+    if not PHOTOS_DIR:
+        return None
+    try:
+        names = [e.name for e in os.scandir(PHOTOS_DIR)
+                 if e.is_file() and os.path.splitext(e.name)[1].lower() in PHOTO_TYPES]
+    except OSError:
+        return None
+    return sorted(names, key=lambda n: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", n)])
 
 
 # --------------------------------------------------------------------------- validation
@@ -294,13 +312,21 @@ td input[type=text] { padding: .3rem .4rem; border-radius: 4px; min-width: 9rem;
 td.pic input[type=text] { min-width: 5rem; width: 5rem; }
 td input[type=checkbox] { width: auto; }
 tr.deleting td { opacity: .45; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 1rem; }
+.gallery figure { margin: 0; }
+.gallery figure[hidden] { display: none; }
+.gallery img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #8a8a8a22;
+               border-radius: 6px; }
+.gallery figcaption { font-size: .85rem; margin-top: .3rem; text-align: center; overflow-wrap: anywhere; }
 .thanks { text-align: center; }
 .tree { width: 11rem; max-width: 60%; height: auto; margin-bottom: 1rem; }
 """
 
 
 def page(title, body, wide=False, script=False):
-    script_tag = '<script src="/static/admin.js" defer></script>' if script else ""
+    if script is True:
+        script = "admin.js"
+    script_tag = f'<script src="/static/{script}" defer></script>' if script else ""
     return (
         '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
@@ -395,6 +421,7 @@ def render_admin(rows, csrf, saved=False):
         '<input type="search" id="filter" placeholder="Search, e.g. a picture #" aria-label="Search rows">'
         '<button type="submit" form="table-form">Save changes</button>'
         '<a class="button plain" href="/admin/export.csv">Download CSV</a>'
+        '<a class="button plain" href="/admin/photos">View photos</a>'
         '<span class="spacer"></span>'
         f'<form method="post" action="/admin/logout">{csrf_input}<button class="plain">Sign out</button></form>'
         "</div>"
@@ -418,6 +445,46 @@ def render_admin(rows, csrf, saved=False):
         parts.append(f'<tr><td colspan="{len(FIELDS) + 3}">No submissions yet.</td></tr>')
     parts.append("</tbody></table></div></form>")
     return page("Submissions", "\n".join(parts), wide=True, script=True)
+
+
+def render_photos(names):
+    parts = ["<h1>Photos</h1>"]
+    back = '<a class="button plain" href="/admin">Back to submissions</a>'
+    if names is None:
+        where = f"<code>{esc(PHOTOS_DIR)}</code>" if PHOTOS_DIR else "not set"
+        parts.append(f'<div class="toolbar">{back}</div>')
+        parts.append(f'<div class="errors" role="alert">The photo folder could not be opened. '
+                     f"It is currently: {where}. Check the PHOTOS_DIR setting and that the drive is connected.</div>")
+        return page("Photos", "\n".join(parts), wide=True)
+    parts[0] = f"<h1>Photos ({len(names)})</h1>"
+    parts.append(
+        '<div class="toolbar">'
+        '<input type="search" id="filter" placeholder="Search by file name" aria-label="Search photos">'
+        f"{back}</div>"
+    )
+    if not names:
+        parts.append("<p>There are no pictures in the folder yet.</p>")
+    parts.append('<div class="gallery">')
+    for name in names:
+        url = "/admin/photos/file/" + quote(name, safe="")
+        parts.append(
+            f'<figure><a href="{url}" target="_blank" rel="noopener">'
+            f'<img src="{url}" alt="{esc(name)}" loading="lazy"></a>'
+            f"<figcaption>{esc(name)}</figcaption></figure>"
+        )
+    parts.append("</div>")
+    return page("Photos", "\n".join(parts), wide=True, script="photos.js")
+
+
+PHOTOS_JS = """
+const filter = document.getElementById('filter');
+filter.addEventListener('input', () => {
+  const q = filter.value.trim().toLowerCase();
+  for (const fig of document.querySelectorAll('.gallery figure')) {
+    fig.hidden = q !== '' && !fig.querySelector('figcaption').textContent.toLowerCase().includes(q);
+  }
+});
+"""
 
 
 ADMIN_JS = """
@@ -471,12 +538,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; "
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self'; "
             "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         )
         if VISITORS_USE_HTTPS:
             self.send_header("Strict-Transport-Security", "max-age=31536000")
-        if self.path.startswith("/admin"):
+        if self.path.startswith("/admin") and not any(name == "Cache-Control" for name, _ in headers):
             self.send_header("Cache-Control", "no-store")
         for name, value in headers:
             self.send_header(name, value)
@@ -531,6 +598,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._html(200, render_admin(load_rows(), session["csrf"], saved=query == "saved=1"))
             else:
                 self._html(200, render_login())
+        elif path == "/static/photos.js":
+            self._send(200, PHOTOS_JS.encode("utf-8"), "text/javascript; charset=utf-8")
+        elif path == "/admin/photos":
+            if self._session():
+                self._html(200, render_photos(list_photos()))
+            else:
+                self._redirect("/admin")
+        elif path.startswith("/admin/photos/file/"):
+            if self._session():
+                self._send_photo(unquote(path[len("/admin/photos/file/"):]))
+            else:
+                self._redirect("/admin")
         elif path == "/admin/export.csv":
             if self._session():
                 self._send(200, csv_bytes(), "text/csv; charset=utf-8",
@@ -541,6 +620,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     do_HEAD = do_GET
+
+    def _send_photo(self, name):
+        # Only names that list_photos() itself returned are served, so a request can never
+        # reach a file outside the photo folder.
+        if name not in (list_photos() or []):
+            self.send_error(404)
+            return
+        try:
+            data = Path(PHOTOS_DIR, name).read_bytes()
+        except OSError:
+            self.send_error(404)
+            return
+        self._send(200, data, PHOTO_TYPES[os.path.splitext(name)[1].lower()],
+                   headers=[("Cache-Control", "private, max-age=3600")])
 
     def do_POST(self):
         path = self.path.partition("?")[0]

@@ -67,6 +67,7 @@ Either way, guests use `https://your-domain/` and the photographer uses `https:/
 | `PORT`           | `8443` (`8000` behind a proxy) | Port to listen on. |
 | `HTTP_PORT`      | off                    | If set, a plain-HTTP port that only redirects to HTTPS. |
 | `HOST`           | `0.0.0.0` (`127.0.0.1` behind a proxy) | Address to listen on. |
+| `PHOTOS_DIR`     | off                    | Folder of pictures shown to the signed-in photographer at `/admin/photos`. Set in `start.bat` on Windows. |
 | `CSV_PATH`       | `data/submissions.csv` | Where submissions are stored. |
 | `INSECURE_HTTP`  | off                    | `1` runs without HTTPS. For testing on your own machine only. |
 
