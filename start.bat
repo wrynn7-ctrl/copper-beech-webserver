@@ -3,40 +3,24 @@ rem ============================================================
 rem  Photo booth server - Windows start script
 rem
 rem  Before the first run:
-rem   1. Put your domain name in the file called Caddyfile.
-rem   2. Put caddy.exe in this folder (from caddyserver.com/download).
-rem  Then double-click this file. The first time, it walks you through
-rem  choosing the photographer's password and linking an authenticator
-rem  app on your phone (for the 6-digit sign-in codes).
-rem
-rem  To change the password or link a new phone later, run:
-rem      start.bat setup
-rem
-rem  The sign-in details are saved in data\admin.json on this computer
-rem  only. The password is stored scrambled (hashed), never as typed,
-rem  and the file is never sent to GitHub.
+rem   1. Set the password on the ADMIN_PASSWORD line below.
+rem   2. Put your domain name in the file called Caddyfile.
+rem   3. Put caddy.exe in this folder (from caddyserver.com/download).
+rem  Then double-click this file.
 rem ============================================================
+
+rem  The photographer's password for the /admin page.
+rem  Put it between the = and the closing quote. Do not use the %% character.
+set "ADMIN_PASSWORD=CHANGE-ME"
+
+rem ================= end of settings ==========================
 
 cd /d "%~dp0"
 set "BEHIND_PROXY=1"
 
-set "PY=python"
-where py >nul 2>nul && set "PY=py -3"
-
-if /i "%~1"=="setup" (
-    %PY% server.py setup
-    echo.
-    pause
-    exit /b 0
-)
-if not exist "data\admin.json" (
-    echo Sign-in has not been set up on this computer yet. Starting setup.
-    echo.
-    %PY% server.py setup
-    echo.
-)
-if not exist "data\admin.json" (
-    echo Setup did not finish, so the server was not started.
+if "%ADMIN_PASSWORD%"=="CHANGE-ME" (
+    echo You have not set a password yet.
+    echo Right-click start.bat, choose Edit, and replace CHANGE-ME with your password.
     echo.
     pause
     exit /b 1
@@ -60,6 +44,9 @@ if not defined CADDY (
     pause
     exit /b 1
 )
+
+set "PY=python"
+where py >nul 2>nul && set "PY=py -3"
 
 echo Starting Caddy (HTTPS) in a second window, and the photo booth server in this one.
 echo Leave both windows open. To stop, close both.

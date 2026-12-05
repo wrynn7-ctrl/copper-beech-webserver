@@ -2,27 +2,19 @@
 """Photo booth sign-up server.
 
 Guests fill in a public form; each submission becomes a row in a CSV file.
-The photographer signs in at /admin (username, password and a 6-digit code from an
-authenticator app) to view, edit and delete rows in a table.
-
-Run "python server.py setup" once to choose the password and link the authenticator app.
+The photographer signs in at /admin to view, edit and delete rows in a table.
 
 Standard library only. See README.md for how to run it with HTTPS.
 """
 
-import base64
 import csv
-import getpass
-import hashlib
 import hmac
 import html
 import io
-import json
 import os
 import re
 import secrets
 import ssl
-import struct
 import sys
 import threading
 import time
@@ -41,14 +33,8 @@ HTTP_PORT = os.environ.get("HTTP_PORT")  # optional plain-HTTP port that only re
 TLS_CERT = os.environ.get("TLS_CERT")
 TLS_KEY = os.environ.get("TLS_KEY")
 INSECURE_HTTP = os.environ.get("INSECURE_HTTP") == "1"  # local testing only
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")
 CSV_PATH = Path(os.environ.get("CSV_PATH", Path(__file__).parent / "data" / "submissions.csv"))
-# The sign-in details: a salted scrypt hash of the password (never the password itself) and the
-# authenticator app's secret key. Created by "python server.py setup". Never put this file in git.
-AUTH_PATH = Path(os.environ.get("AUTH_PATH", CSV_PATH.parent / "admin.json"))
-
-ADMIN_USERNAME = "admin"
-MIN_PASSWORD_LENGTH = 12
-SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1}  # about 32 MB of memory per password check
 
 MAX_FORM_BYTES = 64 * 1024
 MAX_ADMIN_BYTES = 8 * 1024 * 1024
@@ -177,142 +163,6 @@ def validate_submission(form):
         ):
             errors.append("Phone number must be a valid phone number.")
     return values, errors
-
-
-# --------------------------------------------------------------------------- sign-in details
-
-def hash_password(password, salt, params):
-    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=params["n"], r=params["r"], p=params["p"],
-                          maxmem=256 * 1024 * 1024, dklen=32)
-
-
-def totp_code(secret_b32, counter):
-    """The 6-digit code an authenticator app shows for a 30-second time step (RFC 6238)."""
-    digest = hmac.new(base64.b32decode(secret_b32), struct.pack(">Q", counter), hashlib.sha1).digest()
-    offset = digest[-1] & 0x0F
-    number = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
-    return f"{number % 1000000:06d}"
-
-
-def matching_totp_step(secret_b32, code, now=None):
-    """Return the time step the code belongs to (this one, or one either side), or None."""
-    code = re.sub(r"\s", "", code)
-    if not re.fullmatch(r"\d{6}", code):
-        return None
-    current = int((time.time() if now is None else now) // 30)
-    found = None
-    for step in (current - 1, current, current + 1):
-        if hmac.compare_digest(totp_code(secret_b32, step), code):
-            found = step
-    return found
-
-
-def load_auth():
-    """Return the saved sign-in details, or None if setup has not been run."""
-    try:
-        auth = json.loads(AUTH_PATH.read_text(encoding="utf-8"))
-        base64.b32decode(auth["totp_secret"])
-        bytes.fromhex(auth["salt"]), bytes.fromhex(auth["password_hash"])
-        {k: int(auth["scrypt"][k]) for k in ("n", "r", "p")}
-        return auth
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
-def save_auth(password, totp_secret):
-    salt = secrets.token_bytes(16)
-    auth = {
-        "username": ADMIN_USERNAME,
-        "scrypt": SCRYPT,
-        "salt": salt.hex(),
-        "password_hash": hash_password(password, salt, SCRYPT).hex(),
-        "totp_secret": totp_secret,
-    }
-    AUTH_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = AUTH_PATH.with_name(AUTH_PATH.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(auth, fh, indent=2)
-    os.replace(tmp, AUTH_PATH)
-
-
-_auth = None           # loaded in main()
-_last_totp_step = 0    # each code is accepted once, so a code seen over a shoulder cannot be reused
-_totp_lock = threading.Lock()
-
-
-def check_login(username, password, code):
-    """True only if the username, the password and the authenticator code are all right."""
-    global _last_totp_step
-    salt = bytes.fromhex(_auth["salt"])
-    hashed = hash_password(password, salt, _auth["scrypt"])  # always done, so timing reveals nothing
-    ok = hmac.compare_digest(username.strip().lower().encode("utf-8"), ADMIN_USERNAME.encode("utf-8"))
-    ok = hmac.compare_digest(hashed, bytes.fromhex(_auth["password_hash"])) and ok
-    step = matching_totp_step(_auth["totp_secret"], code)
-    if not ok or step is None:
-        return False
-    with _totp_lock:
-        if step <= _last_totp_step:
-            return False
-        _last_totp_step = step
-    return True
-
-
-def _ask(prompt, hidden=False):
-    if hidden and sys.stdin.isatty():
-        return getpass.getpass(prompt)
-    print(prompt, end="", flush=True)
-    line = sys.stdin.readline()
-    if not line:
-        sys.exit("\nSetup was cancelled. Nothing was changed.")
-    return line.rstrip("\r\n")
-
-
-def run_setup():
-    """Choose the password and link an authenticator app. Run on the server itself."""
-    print("Photo booth server: sign-in setup")
-    print("=================================")
-    if load_auth():
-        print("Sign-in is already set up. Continuing replaces the password AND the authenticator link.")
-        if _ask("Type YES to continue: ").strip().upper() != "YES":
-            sys.exit("Nothing was changed.")
-    print(f"\nThe username is: {ADMIN_USERNAME}")
-    print(f"\nStep 1 of 2. Choose a password of at least {MIN_PASSWORD_LENGTH} characters.")
-    print("(Nothing shows on screen while you type it. That is normal.)")
-    while True:
-        password = _ask("Password: ", hidden=True)
-        if len(password) < MIN_PASSWORD_LENGTH:
-            print(f"That is shorter than {MIN_PASSWORD_LENGTH} characters. Try a longer one, such as a few words.")
-        elif _ask("Type it again: ", hidden=True) != password:
-            print("Those did not match. Try again.")
-        else:
-            break
-
-    secret = base64.b32encode(secrets.token_bytes(20)).decode("ascii")
-    spaced = " ".join(secret[i:i + 4] for i in range(0, len(secret), 4))
-    print("\nStep 2 of 2. Link an authenticator app on your phone")
-    print("(Google Authenticator, Microsoft Authenticator, Authy, 1Password...).")
-    print("In the app, add an account and choose to enter a setup key by hand:")
-    print("    Account name:  Photo booth admin")
-    print(f"    Key:           {spaced}")
-    print("    Type of key:   Time based")
-    print("Spaces and capital letters in the key do not matter.")
-    while True:
-        code = _ask("\nNow type the 6-digit code the app shows: ")
-        if matching_totp_step(secret, code) is not None:
-            break
-        print("That code did not match. Check the key was typed correctly and that this computer's")
-        print("clock is right, then type the newest code.")
-
-    save_auth(password, secret)
-    old = Path(__file__).parent / "password.txt"
-    if old.exists():
-        old.unlink()
-        print("\nRemoved the old password.txt, which is no longer used.")
-    print(f"\nDone. Saved to {AUTH_PATH}")
-    print("That file holds a scrambled (hashed) copy of the password, not the password itself, plus the")
-    print("authenticator key. It stays on this computer. Do not copy it anywhere or put it on GitHub.")
-    print('If you forget the password or lose the phone, run setup again on this computer.')
 
 
 # --------------------------------------------------------------------------- admin sessions
@@ -472,14 +322,8 @@ def render_login(error=None):
         parts.append(f'<div class="errors" role="alert">{esc(error)}</div>')
     parts.append(
         '<form class="stack" method="post" action="/admin/login">'
-        '<label for="username">Username</label>'
-        '<input type="text" id="username" name="username" autocomplete="username" autocapitalize="none" '
-        'spellcheck="false" maxlength="50" required autofocus>'
         '<label for="password">Password</label>'
-        '<input type="password" id="password" name="password" autocomplete="current-password" required>'
-        '<label for="code">6-digit code from your authenticator app</label>'
-        '<input type="text" id="code" name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" '
-        'autocomplete="one-time-code" required>'
+        '<input type="password" id="password" name="password" autocomplete="current-password" required autofocus>'
         '<button type="submit">Sign in</button></form>'
     )
     return page("Photographer sign-in", "\n".join(parts))
@@ -686,14 +530,12 @@ class Handler(BaseHTTPRequestHandler):
         form = self._read_form(MAX_FORM_BYTES)
         if form is None:
             return
-        username, password, code = (form.get(k, [""])[0] for k in ("username", "password", "code"))
-        if check_login(username, password[:1000], code):
+        password = form.get("password", [""])[0]
+        if hmac.compare_digest(password.encode("utf-8"), ADMIN_PASSWORD.encode("utf-8")):
             self._redirect("/admin", headers=[self._session_cookie(create_session(), SESSION_SECONDS)])
         else:
             record_login_failure(address)
-            # One message for every kind of mistake, so a guesser cannot tell which part was wrong.
-            self._html(401, render_login("That username, password or code is not right. "
-                                         "Codes change every 30 seconds and each works once."))
+            self._html(401, render_login("Wrong password."))
 
     def _post_save(self, form):
         limits = {f["name"]: f["max"] for f in FIELDS}
@@ -738,11 +580,8 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
-    global _auth
+    global ADMIN_PASSWORD
 
-    if sys.argv[1:] == ["setup"]:
-        run_setup()
-        return
     if BEHIND_PROXY and HOST not in ("127.0.0.1", "::1", "localhost"):
         sys.exit("With BEHIND_PROXY=1 the server must listen on 127.0.0.1, so visitors can only reach it "
                  "through the proxy. Remove the HOST setting.")
@@ -752,10 +591,9 @@ def main():
             "TLS_CERT and TLS_KEY to your certificate and private key files. See README.md.\n"
             "(For local testing only, INSECURE_HTTP=1 runs without HTTPS.)"
         )
-    _auth = load_auth()
-    if not _auth:
-        sys.exit(f"Sign-in has not been set up yet (no usable {AUTH_PATH}).\n"
-                 "Run this first, on this computer:  python server.py setup")
+    if not ADMIN_PASSWORD:
+        ADMIN_PASSWORD = secrets.token_urlsafe(12)
+        print(f"ADMIN_PASSWORD is not set. Generated a password for this run: {ADMIN_PASSWORD}")
 
     server = Server((HOST, PORT), Handler)
     if USE_TLS:
