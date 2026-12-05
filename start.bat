@@ -3,42 +3,43 @@ rem ============================================================
 rem  Photo booth server - Windows start script
 rem
 rem  Before the first run:
-rem   1. Double-click this file. The first time, it asks you to choose
-rem      the photographer's password and saves it in password.txt.
-rem   2. Put your domain name in the file called Caddyfile.
-rem   3. Put caddy.exe in this folder (from caddyserver.com/download).
-rem  Then double-click this file again.
+rem   1. Put your domain name in the file called Caddyfile.
+rem   2. Put caddy.exe in this folder (from caddyserver.com/download).
+rem  Then double-click this file. The first time, it walks you through
+rem  choosing the photographer's password and linking an authenticator
+rem  app on your phone (for the 6-digit sign-in codes).
 rem
-rem  The password lives only in password.txt on this computer. That file
-rem  is never sent to GitHub. To change the password, edit password.txt
-rem  in Notepad (one line, nothing else) or delete it to be asked again.
+rem  To change the password or link a new phone later, run:
+rem      start.bat setup
+rem
+rem  The sign-in details are saved in data\admin.json on this computer
+rem  only. The password is stored scrambled (hashed), never as typed,
+rem  and the file is never sent to GitHub.
 rem ============================================================
 
 cd /d "%~dp0"
 set "BEHIND_PROXY=1"
 
-set "ADMIN_PASSWORD="
-if exist password.txt set /p ADMIN_PASSWORD=<password.txt
-if not defined ADMIN_PASSWORD (
-    echo No password has been saved on this computer yet.
-    echo Choose the photographer's password for the /admin page, type it and press Enter.
-    echo.
-    set /p "ADMIN_PASSWORD=Password: "
-)
-if not defined ADMIN_PASSWORD (
-    echo No password was entered.
-    echo.
-    pause
-    exit /b 1
-)
 set "PY=python"
 where py >nul 2>nul && set "PY=py -3"
 
-if not exist password.txt (
-    %PY% -c "import os; open('password.txt', 'w').write(os.environ['ADMIN_PASSWORD'])"
+if /i "%~1"=="setup" (
+    %PY% server.py setup
     echo.
-    echo Saved in password.txt in this folder. It stays on this computer only.
+    pause
+    exit /b 0
+)
+if not exist "data\admin.json" (
+    echo Sign-in has not been set up on this computer yet. Starting setup.
     echo.
+    %PY% server.py setup
+    echo.
+)
+if not exist "data\admin.json" (
+    echo Setup did not finish, so the server was not started.
+    echo.
+    pause
+    exit /b 1
 )
 findstr /c:"booth.example.com {" Caddyfile >nul 2>nul
 if not errorlevel 1 (

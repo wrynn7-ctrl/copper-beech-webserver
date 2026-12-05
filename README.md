@@ -5,7 +5,30 @@ and up to five picture numbers). Each submission is saved
 as a row in a CSV file. The photographer signs in at `/admin` to see the rows as a table,
 edit any cell, delete rows, search by picture number and download the CSV.
 
+Signing in takes three things: the username `admin`, a password, and a 6-digit code from an
+authenticator app on the photographer's phone (two-factor authentication).
+
 It uses only the Python standard library (Python 3.9+), so there is nothing to install.
+
+## Set up sign-in (once, on the server)
+
+```bash
+python3 server.py setup
+```
+
+It asks you to choose a password (12 characters or more), then shows a key to type into an
+authenticator app (Google Authenticator, Microsoft Authenticator, Authy, 1Password and
+others), and checks one code from the app before saving. On Windows, `start.bat` runs this
+by itself the first time; `start.bat setup` runs it again later.
+
+The result is saved in `data/admin.json`, on the server only (`data/` is ignored by git):
+
+- The password is stored as a salted scrypt hash, never as typed. Nobody who reads the file
+  can see the password.
+- The authenticator key has to be stored readable, because the server needs it to work out
+  the codes. Keep `data/admin.json` private: do not copy, email or upload it.
+
+Forgot the password or lost the phone? Run setup again on the server. It replaces both.
 
 ## Run with HTTPS
 
@@ -22,7 +45,7 @@ certificate by itself.
 2. Start this server in proxy mode. It then listens only on `127.0.0.1:8000`:
 
    ```bash
-   BEHIND_PROXY=1 ADMIN_PASSWORD='choose-a-long-password' python3 server.py
+   BEHIND_PROXY=1 python3 server.py
    ```
 
 3. In the same folder, start Caddy:
@@ -32,10 +55,8 @@ certificate by itself.
    ```
 
 **On Windows:** download `caddy.exe` into this folder, edit `Caddyfile` in Notepad, then
-double-click `start.bat`. It starts both programs. The first time, it asks you to choose the
-photographer's password and saves it in `password.txt` in this folder. That file is ignored
-by git, so the password stays on the server and is never sent to GitHub. To change the
-password, edit `password.txt` (one line, nothing else) or delete it to be asked again.
+double-click `start.bat`. The first time, it runs the sign-in setup above, then starts both
+programs.
 
 ### Option 2: your own certificate files
 
@@ -44,7 +65,7 @@ If you have the certificate and its private key as PEM files, the server can use
 
 ```bash
 sudo TLS_CERT=/path/to/fullchain.pem TLS_KEY=/path/to/privkey.pem \
-     ADMIN_PASSWORD='choose-a-long-password' \
+\
      PORT=443 HTTP_PORT=80 \
      python3 server.py
 ```
@@ -60,7 +81,7 @@ Either way, guests use `https://your-domain/` and the photographer uses `https:/
 | `BEHIND_PROXY`   | off                    | `1` when Caddy (or another reverse proxy on this machine) provides HTTPS. |
 | `TLS_CERT`       |                        | Certificate file (full chain, PEM), for option 2. |
 | `TLS_KEY`        |                        | Private key file (PEM), for option 2. |
-| `ADMIN_PASSWORD` | random, printed at start | Password for `/admin`. Set it, or a new one is generated on every start. |
+| `AUTH_PATH`      | `data/admin.json`      | Where the sign-in details from `server.py setup` are stored. |
 | `PORT`           | `8443` (`8000` behind a proxy) | Port to listen on. |
 | `HTTP_PORT`      | off                    | If set, a plain-HTTP port that only redirects to HTTPS. |
 | `HOST`           | `0.0.0.0` (`127.0.0.1` behind a proxy) | Address to listen on. |
@@ -76,7 +97,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 30
 ```
 
 ```bash
-TLS_CERT=cert.pem TLS_KEY=key.pem ADMIN_PASSWORD=test python3 server.py
+TLS_CERT=cert.pem TLS_KEY=key.pem python3 server.py
 ```
 
 Then open https://localhost:8443.
@@ -90,8 +111,10 @@ Then open https://localhost:8443.
   are stored with a leading `'` so that spreadsheet programs do not run them as formulas.
   The admin table shows them without it.
 - The table is only visible after signing in. Sessions last 12 hours and are forgotten
-  when the server restarts. Five wrong passwords from one address lock sign-in from that
-  address for five minutes.
+  when the server restarts.
+- Five failed sign-ins from one address lock sign-in from that address for five minutes.
+  The error message never says which of the three parts was wrong.
+- Each 6-digit code works once, so a code someone glimpsed cannot be used again.
 
 ## Change the fields
 
