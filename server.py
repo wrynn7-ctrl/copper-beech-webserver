@@ -8,6 +8,8 @@ Standard library only. See README.md for how to run it with HTTPS.
 """
 
 import csv
+import getpass
+import hashlib
 import hmac
 import html
 import io
@@ -33,7 +35,8 @@ HTTP_PORT = os.environ.get("HTTP_PORT")  # optional plain-HTTP port that only re
 TLS_CERT = os.environ.get("TLS_CERT")
 TLS_KEY = os.environ.get("TLS_KEY")
 INSECURE_HTTP = os.environ.get("INSECURE_HTTP") == "1"  # local testing only
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")
+# Holds a salted hash of the admin password, never the password itself. Kept out of git (data/ is ignored).
+PASSWORD_FILE = Path(os.environ.get("PASSWORD_FILE", Path(__file__).parent / "data" / "admin_password.hash"))
 CSV_PATH = Path(os.environ.get("CSV_PATH", Path(__file__).parent / "data" / "submissions.csv"))
 
 MAX_FORM_BYTES = 64 * 1024
@@ -163,6 +166,59 @@ def validate_submission(form):
         ):
             errors.append("Phone number must be a valid phone number.")
     return values, errors
+
+
+# --------------------------------------------------------------------------- admin password
+
+MIN_PASSWORD_LENGTH = 10
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
+
+
+def _scrypt(password, salt, n, r, p):
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=64 * 1024 * 1024)
+
+
+def save_password(password):
+    """Store a salted scrypt hash of the password. The password itself is not kept anywhere."""
+    salt = secrets.token_bytes(16)
+    digest = _scrypt(password, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
+    line = f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt.hex()}${digest.hex()}\n"
+    PASSWORD_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PASSWORD_FILE.with_name(PASSWORD_FILE.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(line)
+    os.replace(tmp, PASSWORD_FILE)
+
+
+def check_password(password):
+    """True if the password matches the stored hash. Reads the file each time, so a new password
+    set with 'server.py set-password' works without restarting the server."""
+    try:
+        scheme, n, r, p, salt, digest = PASSWORD_FILE.read_text(encoding="utf-8").strip().split("$")
+        if scheme != "scrypt":
+            return False
+        candidate = _scrypt(password, bytes.fromhex(salt), int(n), int(r), int(p))
+        return hmac.compare_digest(candidate, bytes.fromhex(digest))
+    except (OSError, ValueError):
+        return False
+
+
+def set_password_command():
+    """Ask for a new admin password on the console and save its hash."""
+    print(f"Set the photographer's password for the /admin page (at least {MIN_PASSWORD_LENGTH} characters).")
+    print("Nothing appears on screen while you type.")
+    while True:
+        password = getpass.getpass("New password: ")
+        if len(password) < MIN_PASSWORD_LENGTH:
+            print(f"Too short. Use at least {MIN_PASSWORD_LENGTH} characters.")
+            continue
+        if getpass.getpass("Type it again: ") != password:
+            print("Those did not match. Try again.")
+            continue
+        break
+    save_password(password)
+    print(f"Password saved (as a hash) in {PASSWORD_FILE}")
 
 
 # --------------------------------------------------------------------------- admin sessions
@@ -531,7 +587,7 @@ class Handler(BaseHTTPRequestHandler):
         if form is None:
             return
         password = form.get("password", [""])[0]
-        if hmac.compare_digest(password.encode("utf-8"), ADMIN_PASSWORD.encode("utf-8")):
+        if check_password(password):
             self._redirect("/admin", headers=[self._session_cookie(create_session(), SESSION_SECONDS)])
         else:
             record_login_failure(address)
@@ -580,7 +636,15 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
-    global ADMIN_PASSWORD
+    if sys.argv[1:] == ["set-password"]:
+        try:
+            set_password_command()
+        except (KeyboardInterrupt, EOFError):
+            sys.exit("\nCancelled. The password was not changed.")
+        return
+    if sys.argv[1:]:
+        sys.exit("Usage: python server.py                (start the server)\n"
+                 "       python server.py set-password   (set or change the admin password)")
 
     if BEHIND_PROXY and HOST not in ("127.0.0.1", "::1", "localhost"):
         sys.exit("With BEHIND_PROXY=1 the server must listen on 127.0.0.1, so visitors can only reach it "
@@ -591,9 +655,8 @@ def main():
             "TLS_CERT and TLS_KEY to your certificate and private key files. See README.md.\n"
             "(For local testing only, INSECURE_HTTP=1 runs without HTTPS.)"
         )
-    if not ADMIN_PASSWORD:
-        ADMIN_PASSWORD = secrets.token_urlsafe(12)
-        print(f"ADMIN_PASSWORD is not set. Generated a password for this run: {ADMIN_PASSWORD}")
+    if not PASSWORD_FILE.exists():
+        sys.exit("No admin password has been set yet. Run this first:\n    python server.py set-password")
 
     server = Server((HOST, PORT), Handler)
     if USE_TLS:

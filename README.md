@@ -19,21 +19,27 @@ ports 80 and 443 reaching the computer (forwarded on the router, allowed in the 
 certificate by itself.
 
 1. Put your domain name in `Caddyfile`.
-2. Start this server in proxy mode. It then listens only on `127.0.0.1:8000`:
+2. Choose the photographer's password (see [The admin password](#the-admin-password)):
 
    ```bash
-   BEHIND_PROXY=1 ADMIN_PASSWORD='choose-a-long-password' python3 server.py
+   python3 server.py set-password
    ```
 
-3. In the same folder, start Caddy:
+3. Start this server in proxy mode. It then listens only on `127.0.0.1:8000`:
+
+   ```bash
+   BEHIND_PROXY=1 python3 server.py
+   ```
+
+4. In the same folder, start Caddy:
 
    ```bash
    caddy run
    ```
 
-**On Windows:** download `caddy.exe` into this folder, edit `Caddyfile` and the password line
-at the top of `start.bat` in Notepad, then double-click `start.bat`. It starts both programs.
-Keep your edited `start.bat` to yourself, because it contains the password.
+**On Windows:** download `caddy.exe` into this folder, put your domain in `Caddyfile`, then
+double-click `start.bat`. The first time, it asks you to choose the password; after that it
+starts both programs. To change the password later, double-click `set-password.bat`.
 
 ### Option 2: your own certificate files
 
@@ -42,7 +48,6 @@ If you have the certificate and its private key as PEM files, the server can use
 
 ```bash
 sudo TLS_CERT=/path/to/fullchain.pem TLS_KEY=/path/to/privkey.pem \
-     ADMIN_PASSWORD='choose-a-long-password' \
      PORT=443 HTTP_PORT=80 \
      python3 server.py
 ```
@@ -58,7 +63,7 @@ Either way, guests use `https://your-domain/` and the photographer uses `https:/
 | `BEHIND_PROXY`   | off                    | `1` when Caddy (or another reverse proxy on this machine) provides HTTPS. |
 | `TLS_CERT`       |                        | Certificate file (full chain, PEM), for option 2. |
 | `TLS_KEY`        |                        | Private key file (PEM), for option 2. |
-| `ADMIN_PASSWORD` | random, printed at start | Password for `/admin`. Set it, or a new one is generated on every start. |
+| `PASSWORD_FILE`  | `data/admin_password.hash` | Where the hash of the admin password is stored. |
 | `PORT`           | `8443` (`8000` behind a proxy) | Port to listen on. |
 | `HTTP_PORT`      | off                    | If set, a plain-HTTP port that only redirects to HTTPS. |
 | `HOST`           | `0.0.0.0` (`127.0.0.1` behind a proxy) | Address to listen on. |
@@ -74,10 +79,19 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 30
 ```
 
 ```bash
-TLS_CERT=cert.pem TLS_KEY=key.pem ADMIN_PASSWORD=test python3 server.py
+TLS_CERT=cert.pem TLS_KEY=key.pem python3 server.py
 ```
 
 Then open https://localhost:8443.
+
+## The admin password
+
+The password is never written in a script, a setting or the repository. `server.py set-password`
+asks for it on the console and stores only a salted scrypt hash in `data/admin_password.hash`.
+On Linux and macOS that file is readable only by the user that runs the server. `data/` is ignored by git, so it
+is not pushed to GitHub. The hash cannot be turned back into the password; if the password is
+forgotten, run `set-password` again to choose a new one. A change takes effect immediately,
+without restarting the server.
 
 ## The data
 
