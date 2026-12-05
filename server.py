@@ -238,6 +238,8 @@ td input[type=text] { padding: .3rem .4rem; border-radius: 4px; min-width: 9rem;
 td.pic input[type=text] { min-width: 5rem; width: 5rem; }
 td input[type=checkbox] { width: auto; }
 tr.deleting td { opacity: .45; }
+.thanks { text-align: center; }
+.tree { width: 11rem; max-width: 60%; height: auto; margin-bottom: 1rem; }
 """
 
 
@@ -285,9 +287,33 @@ def render_form(values=None, errors=None):
     return page("Photo booth sign-up", "\n".join(parts))
 
 
+TREE_SVG = """
+<svg class="tree" viewBox="0 0 200 250" role="img" aria-label="Christmas tree">
+  <rect x="88" y="205" width="24" height="32" rx="3" fill="#7a4a24"/>
+  <polygon points="100,95 30,210 170,210" fill="#1f6b3a"/>
+  <polygon points="100,60 45,155 155,155" fill="#27804a"/>
+  <polygon points="100,28 62,105 138,105" fill="#2f9658"/>
+  <polygon points="100,6 105.3,20.7 120.9,21.2 108.6,30.8 112.9,45.8 100,37 87.1,45.8 91.4,30.8 79.1,21.2 94.7,20.7"
+           fill="#f5c542"/>
+  <circle cx="88" cy="82" r="6" fill="#d63a3a"/>
+  <circle cx="114" cy="92" r="6" fill="#f5c542"/>
+  <circle cx="76" cy="132" r="7" fill="#f5c542"/>
+  <circle cx="104" cy="125" r="7" fill="#d63a3a"/>
+  <circle cx="130" cy="140" r="7" fill="#4a90d9"/>
+  <circle cx="62" cy="186" r="8" fill="#d63a3a"/>
+  <circle cx="96" cy="178" r="8" fill="#4a90d9"/>
+  <circle cx="126" cy="190" r="8" fill="#f5c542"/>
+  <circle cx="150" cy="196" r="6" fill="#d63a3a"/>
+</svg>
+"""
+
+
 def render_thanks():
-    return page("Thank you", '<h1>Thank you</h1>\n<p>Your information was saved.</p>\n'
-                             '<p><a href="/">Submit another response</a></p>')
+    return page(
+        "Thank you",
+        f'<div class="thanks">{TREE_SVG}<h1>Thank you for your donation,<br>Happy Holidays!</h1>\n'
+        '<p><a href="/">Submit another response</a></p></div>',
+    )
 
 
 def render_login(error=None):
