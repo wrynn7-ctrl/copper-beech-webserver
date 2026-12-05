@@ -105,6 +105,12 @@ without restarting the server.
   when the server restarts. Five wrong passwords from one address lock sign-in from that
   address for five minutes.
 
+## Email connection for Claude Desktop
+
+The `email-mcp` folder is a separate tool: it lets Claude Desktop search, read and draft email
+in a copperbeechcounseling.org mailbox. It is not part of the web server. See
+[email-mcp/README.md](email-mcp/README.md).
+
 ## Change the fields
 
 Edit the `FIELDS` list near the top of `server.py`. The form, the admin table and the CSV
