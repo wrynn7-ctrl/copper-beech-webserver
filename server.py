@@ -31,6 +31,10 @@ from urllib.parse import parse_qs, quote, unquote
 # BEHIND_PROXY=1: a reverse proxy on this machine (such as Caddy) provides HTTPS and passes
 # requests to this server over plain HTTP on the loopback address.
 BEHIND_PROXY = os.environ.get("BEHIND_PROXY") == "1"
+# How many proxies a request passes through before it gets here. Each one adds the address it
+# received the request from to X-Forwarded-For, so the visitor is that many entries from the end.
+# 1 = one Caddy on this machine. 2 = Caddy on the host PC, then Caddy in the VM.
+PROXY_HOPS = max(1, int(os.environ.get("PROXY_HOPS", "1")))
 HOST = os.environ.get("HOST", "127.0.0.1" if BEHIND_PROXY else "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8000" if BEHIND_PROXY else "8443"))
 HTTP_PORT = os.environ.get("HTTP_PORT")  # optional plain-HTTP port that only redirects to HTTPS
@@ -635,10 +639,11 @@ class Handler(BaseHTTPRequestHandler):
     # -- helpers
 
     def address_string(self):
-        """The visitor's address. Behind the proxy, that is the last address the proxy recorded."""
+        """The visitor's address. Behind a proxy, that is the address the outermost proxy recorded."""
         forwarded = self.headers.get("X-Forwarded-For") if BEHIND_PROXY and hasattr(self, "headers") else None
-        if forwarded:
-            return forwarded.split(",")[-1].strip()
+        entries = [entry.strip() for entry in (forwarded or "").split(",") if entry.strip()]
+        if len(entries) >= PROXY_HOPS:
+            return entries[-PROXY_HOPS]
         return self.client_address[0]
 
     def _send(self, status, data, content_type="text/html; charset=utf-8", headers=(), length=None):

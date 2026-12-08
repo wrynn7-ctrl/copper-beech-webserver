@@ -68,6 +68,7 @@ Either way, guests use `https://your-domain/` and the photographer uses `https:/
 | `TLS_CERT`       |                        | Certificate file (full chain, PEM), for option 2. |
 | `TLS_KEY`        |                        | Private key file (PEM), for option 2. |
 | `PASSWORD_FILE`  | `data/admin_password.hash` | Where the hash of the admin password is stored. |
+| `PROXY_HOPS`     | `1`                    | Number of proxies in front of the server: `1` for one Caddy on the same machine, `2` for Caddy on a host PC plus Caddy in a VM. The Linux installer sets it. |
 | `PORT`           | `8443` (`8000` behind a proxy) | Port to listen on. |
 | `HTTP_PORT`      | off                    | If set, a plain-HTTP port that only redirects to HTTPS. |
 | `HOST`           | `0.0.0.0` (`127.0.0.1` behind a proxy) | Address to listen on. |

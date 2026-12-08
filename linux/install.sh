@@ -69,6 +69,8 @@ cat > "$ENV_FILE" <<SETTINGS
 # Settings for the photo booth server. After changing them: sudo photobooth restart
 BEHIND_PROXY=1
 PORT=8000
+# Requests pass through two Caddys: the one on the host PC, then the one in this VM.
+PROXY_HOPS=2
 CSV_PATH=$DATA_DIR/submissions.csv
 PASSWORD_FILE=$DATA_DIR/admin_password.hash
 GUEST_PASSWORD_FILE=$DATA_DIR/guest_password.hash
@@ -82,17 +84,10 @@ if [ -f "$CADDYFILE" ] && [ ! -f "$CADDYFILE.before-photobooth" ]; then
     cp "$CADDYFILE" "$CADDYFILE.before-photobooth"
 fi
 cat > "$CADDYFILE" <<CADDY
-{
-	servers {
-		# Believe the host PC about who the real visitor is.
-		trusted_proxies static $HOST_IP
-	}
-}
-
 http://$SITE {
 	reverse_proxy 127.0.0.1:8000 {
-		# Pass on the real visitor's address (as worked out with trusted_proxies above).
-		header_up X-Forwarded-For {client_ip}
+		# Believe the host PC about who the real visitor is.
+		trusted_proxies $HOST_IP
 	}
 }
 
