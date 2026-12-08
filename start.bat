@@ -17,6 +17,11 @@ rem ============================================================
 rem  Folder of finished pictures shown on the admin page (View photos).
 set "PHOTOS_DIR=F:\Photos - Edited\2026 Santa - Edited\2026 - Santa - Small"
 
+rem  Folder of FULL-SIZE pictures that guests download from the /merrychristmas page.
+rem  Put the folder path between the = and the closing quote. Files should have the
+rem  same names as in the Small folder, so the page can show the small copies as previews.
+set "FULL_PHOTOS_DIR="
+
 cd /d "%~dp0"
 set "BEHIND_PROXY=1"
 
@@ -49,6 +54,17 @@ if not exist "data\admin_password.hash" (
     echo No password was set, so the server was not started.
     pause
     exit /b 1
+)
+
+if not exist "data\guest_password.hash" (
+    echo.
+    echo The guests' page /merrychristmas has no password yet, so it is closed.
+    echo To open it, double-click set-guest-password.bat. The server can stay running.
+)
+if not defined FULL_PHOTOS_DIR (
+    echo.
+    echo The full-size picture folder is not set, so /merrychristmas is closed.
+    echo Right-click start.bat, choose Edit, and fill in the FULL_PHOTOS_DIR line.
 )
 
 echo.

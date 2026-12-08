@@ -68,6 +68,8 @@ Either way, guests use `https://your-domain/` and the photographer uses `https:/
 | `HTTP_PORT`      | off                    | If set, a plain-HTTP port that only redirects to HTTPS. |
 | `HOST`           | `0.0.0.0` (`127.0.0.1` behind a proxy) | Address to listen on. |
 | `PHOTOS_DIR`     | off                    | Folder of pictures shown to the signed-in photographer at `/admin/photos`. Set in `start.bat` on Windows. |
+| `FULL_PHOTOS_DIR` | off                   | Folder of full-size pictures guests download at `/merrychristmas`. Set in `start.bat` on Windows. |
+| `GUEST_PASSWORD_FILE` | `data/guest_password.hash` | Where the hash of the guests' password is stored. |
 | `CSV_PATH`       | `data/submissions.csv` | Where submissions are stored. |
 | `INSECURE_HTTP`  | off                    | `1` runs without HTTPS. For testing on your own machine only. |
 
@@ -93,6 +95,27 @@ On Linux and macOS that file is readable only by the user that runs the server. 
 is not pushed to GitHub. The hash cannot be turned back into the password; if the password is
 forgotten, run `set-password` again to choose a new one. A change takes effect immediately,
 without restarting the server.
+
+## The guests' download page
+
+`/merrychristmas` lets people from the event download their full-size pictures. It has its own
+password, separate from the photographer's:
+
+```bash
+python3 server.py set-guest-password
+```
+
+(On Windows, double-click `set-guest-password.bat`.) Like the admin password, only a salted hash
+is stored, in `data/guest_password.hash`, which git ignores. The page stays closed until both that
+password and `FULL_PHOTOS_DIR` are set. Previews come from `PHOTOS_DIR` when a picture of the same
+file name exists there, so the page loads quickly; the Download button always gives the full-size
+file. Everyone with the password can see every picture in the folder.
+
+## The mailing list
+
+The **Mailing list** button on the admin page builds "*year* - Santa Picture Mailing List" from the
+submissions: one name per email address, sorted by name. It can be copied straight into an email's
+Bcc box or downloaded as a CSV file.
 
 ## The data
 

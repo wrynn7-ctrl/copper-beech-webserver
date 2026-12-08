@@ -16,11 +16,13 @@ import io
 import os
 import re
 import secrets
+import shutil
 import ssl
 import sys
 import threading
 import time
 from datetime import datetime, timezone
+from email.utils import formataddr
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,6 +41,12 @@ INSECURE_HTTP = os.environ.get("INSECURE_HTTP") == "1"  # local testing only
 PASSWORD_FILE = Path(os.environ.get("PASSWORD_FILE", Path(__file__).parent / "data" / "admin_password.hash"))
 # Folder of finished pictures shown to the photographer at /admin/photos. Nothing is shown if unset.
 PHOTOS_DIR = os.environ.get("PHOTOS_DIR")
+# The guests' download page. It shows the full-size pictures in FULL_PHOTOS_DIR behind its own
+# password, whose hash is kept in GUEST_PASSWORD_FILE (also in data/, so also out of git).
+GUEST_PATH = "/merrychristmas"
+FULL_PHOTOS_DIR = os.environ.get("FULL_PHOTOS_DIR")
+GUEST_PASSWORD_FILE = Path(
+    os.environ.get("GUEST_PASSWORD_FILE", Path(__file__).parent / "data" / "guest_password.hash"))
 PHOTO_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
                ".gif": "image/gif", ".webp": "image/webp"}
 CSV_PATH = Path(os.environ.get("CSV_PATH", Path(__file__).parent / "data" / "submissions.csv"))
@@ -47,6 +55,7 @@ MAX_FORM_BYTES = 64 * 1024
 MAX_ADMIN_BYTES = 8 * 1024 * 1024
 SESSION_SECONDS = 12 * 60 * 60
 LOGIN_ATTEMPTS = 5          # failed logins allowed per address...
+GUEST_LOGIN_ATTEMPTS = 20   # more for guests: a whole household or venue can share one address
 LOGIN_WINDOW_SECONDS = 300  # ...within this many seconds
 
 PICTURE_COUNT = 5
@@ -147,16 +156,41 @@ def csv_bytes():
 
 # --------------------------------------------------------------------------- photos
 
-def list_photos():
-    """Names of the picture files in PHOTOS_DIR, in natural order. None if the folder is unavailable."""
-    if not PHOTOS_DIR:
+def list_photos(directory):
+    """Names of the picture files in a folder, in natural order. None if the folder is unavailable."""
+    if not directory:
         return None
     try:
-        names = [e.name for e in os.scandir(PHOTOS_DIR)
+        names = [e.name for e in os.scandir(directory)
                  if e.is_file() and os.path.splitext(e.name)[1].lower() in PHOTO_TYPES]
     except OSError:
         return None
     return sorted(names, key=lambda n: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", n)])
+
+
+# --------------------------------------------------------------------------- mailing list
+
+def mailing_list_title():
+    return f"{datetime.now().year} - Santa Picture Mailing List"
+
+
+def mailing_list(rows):
+    """One (name, email) per email address, sorted by name. Rows without an email are left out."""
+    seen = {}
+    for r in rows:
+        address = r["email"].strip()
+        if address and address.lower() not in seen:
+            seen[address.lower()] = (r["name"].strip(), address)
+    return sorted(seen.values(), key=lambda entry: (entry[0].lower(), entry[1].lower()))
+
+
+def mailing_list_csv(entries):
+    out = io.StringIO(newline="")
+    writer = csv.writer(out)
+    writer.writerow(["Name", "Email"])
+    for name, address in entries:
+        writer.writerow([_csv_escape(name), _csv_escape(address)])
+    return ("\ufeff" + out.getvalue()).encode("utf-8")  # the mark at the start makes Excel read accents correctly
 
 
 # --------------------------------------------------------------------------- validation
@@ -189,6 +223,7 @@ def validate_submission(form):
 # --------------------------------------------------------------------------- admin password
 
 MIN_PASSWORD_LENGTH = 10
+MIN_GUEST_PASSWORD_LENGTH = 8
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
 
 
@@ -196,24 +231,25 @@ def _scrypt(password, salt, n, r, p):
     return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=64 * 1024 * 1024)
 
 
-def save_password(password):
+def save_password(password, path=None):
     """Store a salted scrypt hash of the password. The password itself is not kept anywhere."""
+    path = path or PASSWORD_FILE
     salt = secrets.token_bytes(16)
     digest = _scrypt(password, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
     line = f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt.hex()}${digest.hex()}\n"
-    PASSWORD_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = PASSWORD_FILE.with_name(PASSWORD_FILE.name + ".tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(line)
-    os.replace(tmp, PASSWORD_FILE)
+    os.replace(tmp, path)
 
 
-def check_password(password):
+def check_password(password, path=None):
     """True if the password matches the stored hash. Reads the file each time, so a new password
     set with 'server.py set-password' works without restarting the server."""
     try:
-        scheme, n, r, p, salt, digest = PASSWORD_FILE.read_text(encoding="utf-8").strip().split("$")
+        scheme, n, r, p, salt, digest = (path or PASSWORD_FILE).read_text(encoding="utf-8").strip().split("$")
         if scheme != "scrypt":
             return False
         candidate = _scrypt(password, bytes.fromhex(salt), int(n), int(r), int(p))
@@ -222,53 +258,63 @@ def check_password(password):
         return False
 
 
-def set_password_command():
-    """Ask for a new admin password on the console and save its hash."""
-    print(f"Set the photographer's password for the /admin page (at least {MIN_PASSWORD_LENGTH} characters).")
+def set_password_command(guest=False):
+    """Ask for a new password on the console and save its hash."""
+    path = GUEST_PASSWORD_FILE if guest else PASSWORD_FILE
+    minimum = MIN_GUEST_PASSWORD_LENGTH if guest else MIN_PASSWORD_LENGTH
+    if guest:
+        print(f"Set the password guests use for the {GUEST_PATH} page (at least {minimum} characters).")
+        print("This is the password you hand out, so make it different from the photographer's.")
+    else:
+        print(f"Set the photographer's password for the /admin page (at least {minimum} characters).")
     print("Nothing appears on screen while you type.")
     while True:
         password = getpass.getpass("New password: ")
-        if len(password) < MIN_PASSWORD_LENGTH:
-            print(f"Too short. Use at least {MIN_PASSWORD_LENGTH} characters.")
+        if len(password) < minimum:
+            print(f"Too short. Use at least {minimum} characters.")
             continue
         if getpass.getpass("Type it again: ") != password:
             print("Those did not match. Try again.")
             continue
         break
-    save_password(password)
-    print(f"Password saved (as a hash) in {PASSWORD_FILE}")
+    if check_password(password, PASSWORD_FILE if guest else GUEST_PASSWORD_FILE):
+        other = "photographer's" if guest else "guests'"
+        sys.exit(f"That is the same as the {other} password. Nothing was changed; choose a different one.")
+    save_password(password, path)
+    print(f"Password saved (as a hash) in {path}")
 
 
-# --------------------------------------------------------------------------- admin sessions
+# --------------------------------------------------------------------------- sessions
 
-_sessions = {}        # token -> {"expires": float, "csrf": str}
-_login_failures = {}  # client address -> [timestamps]
+_sessions = {}        # token -> {"kind": "admin" or "guest", "expires": float, "csrf": str}
+_login_failures = {}  # "kind:client address" -> [timestamps]
 _auth_lock = threading.Lock()
 
 
-def create_session():
+def create_session(kind="admin"):
     token = secrets.token_urlsafe(32)
     with _auth_lock:
         now = time.time()
         for t in [t for t, s in _sessions.items() if s["expires"] < now]:
             del _sessions[t]
-        _sessions[token] = {"expires": now + SESSION_SECONDS, "csrf": secrets.token_urlsafe(32)}
+        _sessions[token] = {"kind": kind, "expires": now + SESSION_SECONDS, "csrf": secrets.token_urlsafe(32)}
     return token
 
 
-def get_session(token):
+def get_session(token, kind="admin"):
+    """The session for this token, but only if it was created for the same kind of sign-in."""
     with _auth_lock:
         session = _sessions.get(token or "")
-        if session and session["expires"] > time.time():
+        if session and session["kind"] == kind and session["expires"] > time.time():
             return session
     return None
 
 
-def login_blocked(address):
+def login_blocked(address, limit=LOGIN_ATTEMPTS):
     with _auth_lock:
         recent = [t for t in _login_failures.get(address, []) if t > time.time() - LOGIN_WINDOW_SECONDS]
         _login_failures[address] = recent
-        return len(recent) >= LOGIN_ATTEMPTS
+        return len(recent) >= limit
 
 
 def record_login_failure(address):
@@ -318,6 +364,12 @@ tr.deleting td { opacity: .45; }
 .gallery img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #8a8a8a22;
                border-radius: 6px; }
 .gallery figcaption { font-size: .85rem; margin-top: .3rem; text-align: center; overflow-wrap: anywhere; }
+textarea { width: 100%; box-sizing: border-box; padding: .6rem .7rem; font: inherit; font-size: .9rem;
+           border: 1px solid #8a8a8a; border-radius: 6px; background: Field; color: FieldText; }
+.table-wrap.list { margin-top: 1.5rem; }
+.table-wrap.list table { width: 100%; }
+.table-wrap.list th, .table-wrap.list td { padding: .4rem .6rem; white-space: normal; }
+.button.small { padding: .3rem .9rem; margin-top: .3rem; font-size: .85rem; }
 .thanks { text-align: center; }
 .tree { width: 11rem; max-width: 60%; height: auto; margin-bottom: 1rem; }
 """
@@ -411,6 +463,66 @@ def render_login(error=None):
     return page("Photographer sign-in", "\n".join(parts))
 
 
+def render_mailing_list(entries):
+    title = mailing_list_title()
+    parts = [f"<h1>{esc(title)}</h1>",
+             f"<p>{len(entries)} people, one entry per email address, taken from the submissions table.</p>",
+             '<div class="toolbar">'
+             '<a class="button" href="/admin/mailing-list.csv">Download as a file</a>'
+             '<a class="button plain" href="/admin">Back to submissions</a></div>']
+    if not entries:
+        parts.append("<p>Nobody has submitted an email address yet.</p>")
+        return page(title, "\n".join(parts))
+    addresses = ", ".join(formataddr(entry) for entry in entries)
+    parts.append('<label for="addresses">Ready to paste into an email</label>'
+                 '<p class="hint">Paste into the <strong>Bcc</strong> box, not To or Cc, so that people '
+                 "cannot see each other's addresses.</p>"
+                 f'<textarea id="addresses" rows="6" readonly>{esc(addresses)}</textarea>')
+    body = "".join(f"<tr><td>{esc(name)}</td><td>{esc(address)}</td></tr>" for name, address in entries)
+    parts.append(f'<div class="table-wrap list"><table><thead><tr><th>Name</th><th>Email</th></tr></thead>'
+                 f"<tbody>{body}</tbody></table></div>")
+    return page(title, "\n".join(parts))
+
+
+def render_guest_login(error=None):
+    parts = [f'<div class="thanks">{TREE_SVG}<h1>Merry Christmas!</h1>',
+             "<p>Enter the password you were given to see and download your pictures.</p></div>"]
+    if error:
+        parts.append(f'<div class="errors" role="alert">{esc(error)}</div>')
+    parts.append(
+        f'<form class="stack" method="post" action="{GUEST_PATH}/login">'
+        '<label for="password">Password</label>'
+        '<input type="password" id="password" name="password" autocomplete="off" required autofocus>'
+        '<button type="submit">See the pictures</button></form>'
+    )
+    return page("Merry Christmas!", "\n".join(parts))
+
+
+def render_guest_closed():
+    return page("Merry Christmas!", f'<div class="thanks">{TREE_SVG}<h1>Merry Christmas!</h1>'
+                                    "<p>The pictures are not ready yet. Please check back soon.</p></div>")
+
+
+def render_guest_gallery(names):
+    parts = ["<h1>Merry Christmas!</h1>",
+             "<p>Find your pictures by number, then press <strong>Download</strong> under each one to save "
+             "the full-size picture. Tap a picture to see it larger first.</p>",
+             '<div class="toolbar"><input type="search" id="filter" placeholder="Search by picture number" '
+             'aria-label="Search pictures"></div>',
+             '<div class="gallery">']
+    for name in names:
+        full = f"{GUEST_PATH}/photo/" + quote(name, safe="")
+        thumb = f"{GUEST_PATH}/thumb/" + quote(name, safe="")
+        parts.append(
+            f'<figure><a href="{full}" target="_blank" rel="noopener">'
+            f'<img src="{thumb}" alt="Picture {esc(name)}" loading="lazy"></a>'
+            f'<figcaption>{esc(os.path.splitext(name)[0])}<br>'
+            f'<a class="button small" href="{full}" download="{esc(name)}">Download</a></figcaption></figure>'
+        )
+    parts.append("</div>")
+    return page("Merry Christmas!", "\n".join(parts), wide=True, script="photos.js")
+
+
 def render_admin(rows, csrf, saved=False):
     csrf_input = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     parts = [f"<h1>Submissions ({len(rows)})</h1>"]
@@ -422,6 +534,7 @@ def render_admin(rows, csrf, saved=False):
         '<button type="submit" form="table-form">Save changes</button>'
         '<a class="button plain" href="/admin/export.csv">Download CSV</a>'
         '<a class="button plain" href="/admin/photos">View photos</a>'
+        '<a class="button plain" href="/admin/mailing-list">Mailing list</a>'
         '<span class="spacer"></span>'
         f'<form method="post" action="/admin/logout">{csrf_input}<button class="plain">Sign out</button></form>'
         "</div>"
@@ -530,10 +643,11 @@ class Handler(BaseHTTPRequestHandler):
             return forwarded.split(",")[-1].strip()
         return self.client_address[0]
 
-    def _send(self, status, data, content_type="text/html; charset=utf-8", headers=()):
+    def _send(self, status, data, content_type="text/html; charset=utf-8", headers=(), length=None):
+        """Send a response. data is bytes, or an open file (with its length) to stream."""
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(len(data) if length is None else length))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
@@ -543,13 +657,17 @@ class Handler(BaseHTTPRequestHandler):
         )
         if VISITORS_USE_HTTPS:
             self.send_header("Strict-Transport-Security", "max-age=31536000")
-        if self.path.startswith("/admin") and not any(name == "Cache-Control" for name, _ in headers):
+        if self.path.startswith(("/admin", GUEST_PATH)) and not any(n == "Cache-Control" for n, _ in headers):
             self.send_header("Cache-Control", "no-store")
         for name, value in headers:
             self.send_header(name, value)
         self.end_headers()
-        if self.command != "HEAD":
+        if self.command == "HEAD":
+            return
+        if length is None:
             self.wfile.write(data)
+        else:
+            shutil.copyfileobj(data, self.wfile, 256 * 1024)
 
     def _html(self, status, text, headers=()):
         self._send(status, text.encode("utf-8"), headers=headers)
@@ -570,17 +688,20 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length).decode("utf-8", errors="replace")
         return parse_qs(body, keep_blank_values=True)
 
-    def _session_cookie(self, token, max_age):
-        return ("Set-Cookie", f"session={token}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age={max_age}"
+    def _session_cookie(self, token, max_age, kind="admin"):
+        # Guests arrive from a link in an email or message, which a Strict cookie would not survive.
+        name, path, same_site = ("session", "/admin", "Strict") if kind == "admin" else ("guest", GUEST_PATH, "Lax")
+        return ("Set-Cookie", f"{name}={token}; Path={path}; HttpOnly; SameSite={same_site}; Max-Age={max_age}"
                               f"{'; Secure' if VISITORS_USE_HTTPS else ''}")
 
-    def _session(self):
+    def _session(self, kind="admin"):
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie", ""))
         except Exception:
             return None
-        return get_session(cookie["session"].value if "session" in cookie else None)
+        name = "session" if kind == "admin" else "guest"
+        return get_session(cookie[name].value if name in cookie else None, kind)
 
     # -- routes
 
@@ -602,12 +723,25 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, PHOTOS_JS.encode("utf-8"), "text/javascript; charset=utf-8")
         elif path == "/admin/photos":
             if self._session():
-                self._html(200, render_photos(list_photos()))
+                self._html(200, render_photos(list_photos(PHOTOS_DIR)))
             else:
                 self._redirect("/admin")
         elif path.startswith("/admin/photos/file/"):
             if self._session():
-                self._send_photo(unquote(path[len("/admin/photos/file/"):]))
+                self._send_photo(PHOTOS_DIR, unquote(path[len("/admin/photos/file/"):]))
+            else:
+                self._redirect("/admin")
+        elif path == GUEST_PATH or path.startswith(GUEST_PATH + "/"):
+            self._get_guest(path[len(GUEST_PATH):])
+        elif path == "/admin/mailing-list":
+            if self._session():
+                self._html(200, render_mailing_list(mailing_list(load_rows())))
+            else:
+                self._redirect("/admin")
+        elif path == "/admin/mailing-list.csv":
+            if self._session():
+                self._send(200, mailing_list_csv(mailing_list(load_rows())), "text/csv; charset=utf-8",
+                           headers=[("Content-Disposition", f'attachment; filename="{mailing_list_title()}.csv"')])
             else:
                 self._redirect("/admin")
         elif path == "/admin/export.csv":
@@ -621,19 +755,45 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
-    def _send_photo(self, name):
+    def _get_guest(self, rest):
+        """The guests' download page and its pictures. rest is the path after GUEST_PATH."""
+        if rest == "/":
+            self._redirect(GUEST_PATH)
+            return
+        names = list_photos(FULL_PHOTOS_DIR)
+        if rest == "":
+            if not GUEST_PASSWORD_FILE.exists() or names is None:
+                self._html(503, render_guest_closed())
+            elif self._session("guest"):
+                self._html(200, render_guest_gallery(names))
+            else:
+                self._html(200, render_guest_login())
+        elif not self._session("guest"):
+            self._redirect(GUEST_PATH)
+        elif rest.startswith("/photo/"):
+            self._send_photo(FULL_PHOTOS_DIR, unquote(rest[len("/photo/"):]))
+        elif rest.startswith("/thumb/"):
+            # The small copy keeps the page quick; fall back to the full-size picture if there is none.
+            name = unquote(rest[len("/thumb/"):])
+            small = name in (names or []) and name in (list_photos(PHOTOS_DIR) or [])
+            self._send_photo(PHOTOS_DIR if small else FULL_PHOTOS_DIR, name)
+        else:
+            self.send_error(404)
+
+    def _send_photo(self, directory, name):
         # Only names that list_photos() itself returned are served, so a request can never
         # reach a file outside the photo folder.
-        if name not in (list_photos() or []):
+        if name not in (list_photos(directory) or []):
             self.send_error(404)
             return
         try:
-            data = Path(PHOTOS_DIR, name).read_bytes()
+            fh = open(Path(directory, name), "rb")
         except OSError:
             self.send_error(404)
             return
-        self._send(200, data, PHOTO_TYPES[os.path.splitext(name)[1].lower()],
-                   headers=[("Cache-Control", "private, max-age=3600")])
+        with fh:
+            self._send(200, fh, PHOTO_TYPES[os.path.splitext(name)[1].lower()],
+                       headers=[("Cache-Control", "private, max-age=3600")], length=os.fstat(fh.fileno()).st_size)
 
     def do_POST(self):
         path = self.path.partition("?")[0]
@@ -641,6 +801,8 @@ class Handler(BaseHTTPRequestHandler):
             self._post_submit()
         elif path == "/admin/login":
             self._post_login()
+        elif path == GUEST_PATH + "/login":
+            self._post_guest_login()
         elif path in ("/admin/save", "/admin/logout"):
             session = self._session()
             if not session:
@@ -686,6 +848,20 @@ class Handler(BaseHTTPRequestHandler):
             record_login_failure(address)
             self._html(401, render_login("Wrong password."))
 
+    def _post_guest_login(self):
+        address = "guest:" + self.address_string()
+        if login_blocked(address, GUEST_LOGIN_ATTEMPTS):
+            self._html(429, render_guest_login("Too many wrong passwords. Wait a few minutes and try again."))
+            return
+        form = self._read_form(MAX_FORM_BYTES)
+        if form is None:
+            return
+        if check_password(form.get("password", [""])[0], GUEST_PASSWORD_FILE):
+            self._redirect(GUEST_PATH, headers=[self._session_cookie(create_session("guest"), SESSION_SECONDS, "guest")])
+        else:
+            record_login_failure(address)
+            self._html(401, render_guest_login("That password is not right. Check it and try again."))
+
     def _post_save(self, form):
         limits = {f["name"]: f["max"] for f in FIELDS}
         updates = {}
@@ -729,15 +905,16 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
-    if sys.argv[1:] == ["set-password"]:
+    if sys.argv[1:] in (["set-password"], ["set-guest-password"]):
         try:
-            set_password_command()
+            set_password_command(guest=sys.argv[1] == "set-guest-password")
         except (KeyboardInterrupt, EOFError):
             sys.exit("\nCancelled. The password was not changed.")
         return
     if sys.argv[1:]:
         sys.exit("Usage: python server.py                (start the server)\n"
-                 "       python server.py set-password   (set or change the admin password)")
+                 "       python server.py set-password   (set or change the admin password)\n"
+                 f"       python server.py set-guest-password   (set or change the {GUEST_PATH} password)")
 
     if BEHIND_PROXY and HOST not in ("127.0.0.1", "::1", "localhost"):
         sys.exit("With BEHIND_PROXY=1 the server must listen on 127.0.0.1, so visitors can only reach it "
@@ -750,6 +927,12 @@ def main():
         )
     if not PASSWORD_FILE.exists():
         sys.exit("No admin password has been set yet. Run this first:\n    python server.py set-password")
+
+    if not GUEST_PASSWORD_FILE.exists():
+        print(f"Note: {GUEST_PATH} is closed until you run: python server.py set-guest-password")
+    elif list_photos(FULL_PHOTOS_DIR) is None:
+        print(f"Note: {GUEST_PATH} is closed because the FULL_PHOTOS_DIR folder cannot be opened: "
+              f"{FULL_PHOTOS_DIR or '(not set)'}")
 
     server = Server((HOST, PORT), Handler)
     if USE_TLS:
