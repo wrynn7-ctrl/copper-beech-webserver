@@ -1,0 +1,64 @@
+#!/bin/sh
+# Day-to-day commands for the photo booth server. Installed as /usr/local/bin/photobooth.
+set -eu
+
+ENV_FILE=/etc/photobooth.env
+APP=/opt/photobooth/server.py
+
+usage() {
+    cat <<'TEXT'
+Usage: sudo photobooth COMMAND
+
+  set-password         set or change the photographer's password (/admin)
+  set-guest-password   set or change the guests' password (/merrychristmas)
+  status               show whether the server and Caddy are running
+  restart              restart the server
+  logs                 show the server's recent messages
+  delete-photos        delete every picture copied to this VM
+TEXT
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Run this with sudo, for example: sudo photobooth ${1:-status}" >&2
+    exit 1
+fi
+
+case "${1:-}" in
+    set-password|set-guest-password)
+        # Run as the service's own user, with the service's settings, so the hash lands where it looks.
+        set -a
+        . "$ENV_FILE"
+        set +a
+        cd /
+        exec runuser -u photobooth -- python3 "$APP" "$1"
+        ;;
+    status)
+        systemctl --no-pager status photobooth caddy
+        ;;
+    restart)
+        systemctl restart photobooth
+        echo "Restarted."
+        ;;
+    logs)
+        journalctl --no-pager -n 60 -u photobooth
+        ;;
+    delete-photos)
+        . "$ENV_FILE"
+        count=$(find "$PHOTOS_DIR" "$FULL_PHOTOS_DIR" -type f | wc -l)
+        echo "This permanently deletes all $count files in:"
+        echo "  $PHOTOS_DIR"
+        echo "  $FULL_PHOTOS_DIR"
+        printf "Type DELETE to go ahead: "
+        read -r answer
+        if [ "$answer" = "DELETE" ]; then
+            find "$PHOTOS_DIR" "$FULL_PHOTOS_DIR" -type f -delete
+            echo "Deleted. The pages now show no pictures."
+        else
+            echo "Nothing was deleted."
+        fi
+        ;;
+    *)
+        usage
+        [ -n "${1:-}" ] && exit 1 || exit 0
+        ;;
+esac

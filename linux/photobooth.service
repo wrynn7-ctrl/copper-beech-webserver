@@ -1,0 +1,30 @@
+[Unit]
+Description=Photo booth web server
+After=network.target
+
+[Service]
+User=photobooth
+Group=photobooth
+EnvironmentFile=/etc/photobooth.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/photobooth/server.py
+Restart=on-failure
+RestartSec=5
+
+# The service can write only to its data folder and can read the pictures; nothing else.
+ReadWritePaths=/var/lib/photobooth
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

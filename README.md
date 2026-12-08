@@ -41,6 +41,10 @@ certificate by itself.
 double-click `start.bat`. The first time, it asks you to choose the password; after that it
 starts both programs. To change the password later, double-click `set-password.bat`.
 
+**In a Linux VM:** see [linux/README.md](linux/README.md). An installer sets the server up as a
+service behind the host PC's Caddy. Windows and Linux run the same `server.py`, so every feature
+and fix applies to both.
+
 ### Option 2: your own certificate files
 
 If you have the certificate and its private key as PEM files, the server can use them directly
