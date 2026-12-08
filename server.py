@@ -505,22 +505,20 @@ def render_guest_closed():
 
 def render_guest_gallery(names):
     parts = ["<h1>Merry Christmas!</h1>",
-             "<p>Find your pictures by number, then press <strong>Download</strong> under each one to save "
+             "<p>Scroll to find your pictures, then press <strong>Download</strong> under each one to save "
              "the full-size picture. Tap a picture to see it larger first.</p>",
-             '<div class="toolbar"><input type="search" id="filter" placeholder="Search by picture number" '
-             'aria-label="Search pictures"></div>',
              '<div class="gallery">']
     for name in names:
         full = f"{GUEST_PATH}/photo/" + quote(name, safe="")
         thumb = f"{GUEST_PATH}/thumb/" + quote(name, safe="")
         parts.append(
             f'<figure><a href="{full}" target="_blank" rel="noopener">'
-            f'<img src="{thumb}" alt="Picture {esc(name)}" loading="lazy"></a>'
-            f'<figcaption>{esc(os.path.splitext(name)[0])}<br>'
-            f'<a class="button small" href="{full}" download="{esc(name)}">Download</a></figcaption></figure>'
+            f'<img src="{thumb}" alt="Picture from the event" loading="lazy"></a>'
+            f'<figcaption><a class="button small" href="{full}" download="{esc(name)}">Download</a>'
+            "</figcaption></figure>"
         )
     parts.append("</div>")
-    return page("Merry Christmas!", "\n".join(parts), wide=True, script="photos.js")
+    return page("Merry Christmas!", "\n".join(parts), wide=True)
 
 
 def render_admin(rows, csrf, saved=False):

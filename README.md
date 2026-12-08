@@ -111,6 +111,20 @@ password and `FULL_PHOTOS_DIR` are set. Previews come from `PHOTOS_DIR` when a p
 file name exists there, so the page loads quickly; the Download button always gives the full-size
 file. Everyone with the password can see every picture in the folder.
 
+For 2026 the page shows no picture numbers and has no search, because numbers were not matched to
+people at the event; guests scroll to find their own pictures.
+
+### Idea for next year (not built)
+
+Recorded at the owner's request in December 2026, to pick up before the next event. Do not build it
+until asked.
+
+- Guests would sign in **by name** instead of sharing one password.
+- Pictures would be kept in **numbered folders**, so each guest is shown only the pictures in the
+  folders that belong to them.
+- The sign-up form keeps its picture number boxes for this reason: the numbering system is to be
+  fixed for next year, not dropped.
+
 ## The mailing list
 
 The **Mailing list** button on the admin page builds "*year* - Santa Picture Mailing List" from the
