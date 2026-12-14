@@ -7,6 +7,9 @@ edit any cell, delete rows, search by picture number and download the CSV.
 
 It uses only the Python standard library (Python 3.9+), so there is nothing to install.
 
+**Setting it up on the shared server?** Start with [DEPLOY.md](DEPLOY.md): what the project
+needs from the machine, how to install and run it, and what has and has not been tested.
+
 ## Run with HTTPS
 
 The server refuses to run on a public address without HTTPS. There are two ways to provide it.
