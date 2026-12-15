@@ -119,6 +119,10 @@ password and `FULL_PHOTOS_DIR` are set. Previews come from `PHOTOS_DIR` when a p
 file name exists there, so the page loads quickly; the Download button always gives the full-size
 file. Everyone with the password can see every picture in the folder.
 
+Each Download button has a counter beside it that goes up by one every time it is pressed. The
+totals are kept in `download_counts.json` next to the submissions file, and also appear under each
+picture on the photographer's photo page. Only the totals are stored, not who pressed.
+
 For 2026 the page shows no picture numbers and has no search, because numbers were not matched to
 people at the event; guests scroll to find their own pictures.
 

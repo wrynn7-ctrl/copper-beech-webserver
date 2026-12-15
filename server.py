@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import html
 import io
+import json
 import os
 import re
 import secrets
@@ -83,6 +84,35 @@ VISITORS_USE_HTTPS = USE_TLS or BEHIND_PROXY
 # --------------------------------------------------------------------------- CSV storage
 
 _csv_lock = threading.Lock()
+
+# How many times each picture's Download button has been pressed: {"file name": count}.
+# Only the totals are kept; nothing about who pressed it.
+DOWNLOADS_PATH = Path(os.environ.get("DOWNLOADS_PATH", CSV_PATH.parent / "download_counts.json"))
+_downloads_lock = threading.Lock()
+
+
+def download_counts():
+    try:
+        counts = json.loads(DOWNLOADS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return counts if isinstance(counts, dict) else {}
+
+
+def count_download(name):
+    with _downloads_lock:
+        counts = download_counts()
+        counts[name] = int(counts.get(name, 0)) + 1
+        DOWNLOADS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = DOWNLOADS_PATH.with_name(DOWNLOADS_PATH.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(counts, fh, indent=1, sort_keys=True)
+        os.replace(tmp, DOWNLOADS_PATH)
+
+
+def count_label(n):
+    return "Not downloaded yet" if not n else "Downloaded once" if n == 1 else f"Downloaded {n} times"
 _FORMULA_CHARS = "=+-@\t\r"
 
 
@@ -373,6 +403,7 @@ textarea { width: 100%; box-sizing: border-box; padding: .6rem .7rem; font: inhe
 .table-wrap.list { margin-top: 1.5rem; }
 .table-wrap.list table { width: 100%; }
 .table-wrap.list th, .table-wrap.list td { padding: .4rem .6rem; white-space: normal; }
+.count { display: block; margin-top: .3rem; font-size: .8rem; opacity: .75; }
 .button.small { padding: .3rem .9rem; margin-top: .3rem; font-size: .85rem; }
 .thanks { text-align: center; }
 .tree { width: 11rem; max-width: 60%; height: auto; margin-bottom: 1rem; }
@@ -508,21 +539,24 @@ def render_guest_closed():
 
 
 def render_guest_gallery(names):
+    counts = download_counts()
     parts = ["<h1>Merry Christmas!</h1>",
              "<p>Scroll to find your pictures, then press <strong>Download</strong> under each one to save "
              "the full-size picture. Tap a picture to see it larger first.</p>",
              '<div class="gallery">']
     for name in names:
         full = f"{GUEST_PATH}/photo/" + quote(name, safe="")
+        save = f"{GUEST_PATH}/download/" + quote(name, safe="")
+        n = int(counts.get(name, 0))
         thumb = f"{GUEST_PATH}/thumb/" + quote(name, safe="")
         parts.append(
             f'<figure><a href="{full}" target="_blank" rel="noopener">'
             f'<img src="{thumb}" alt="Picture from the event" loading="lazy"></a>'
-            f'<figcaption><a class="button small" href="{full}" download="{esc(name)}">Download</a>'
-            "</figcaption></figure>"
+            f'<figcaption><a class="button small" href="{save}" download="{esc(name)}">Download</a>'
+            f'<span class="count" data-n="{n}">{count_label(n)}</span></figcaption></figure>'
         )
     parts.append("</div>")
-    return page("Merry Christmas!", "\n".join(parts), wide=True)
+    return page("Merry Christmas!", "\n".join(parts), wide=True, script="guest.js")
 
 
 def render_admin(rows, csrf, saved=False):
@@ -580,15 +614,30 @@ def render_photos(names):
     if not names:
         parts.append("<p>There are no pictures in the folder yet.</p>")
     parts.append('<div class="gallery">')
+    counts = download_counts()
     for name in names:
         url = "/admin/photos/file/" + quote(name, safe="")
         parts.append(
             f'<figure><a href="{url}" target="_blank" rel="noopener">'
             f'<img src="{url}" alt="{esc(name)}" loading="lazy"></a>'
-            f"<figcaption>{esc(name)}</figcaption></figure>"
+            f'<figcaption>{esc(name)}<br><span class="count">{count_label(int(counts.get(name, 0)))}</span>'
+            "</figcaption></figure>"
         )
     parts.append("</div>")
     return page("Photos", "\n".join(parts), wide=True, script="photos.js")
+
+
+# Shows the new total straight away when Download is pressed; the server keeps the real count.
+GUEST_JS = """
+document.querySelector('.gallery').addEventListener('click', (e) => {
+  const link = e.target.closest('a[download]');
+  if (!link) return;
+  const label = link.parentElement.querySelector('.count');
+  const n = Number(label.dataset.n) + 1;
+  label.dataset.n = n;
+  label.textContent = n === 1 ? 'Downloaded once' : 'Downloaded ' + n + ' times';
+});
+"""
 
 
 PHOTOS_JS = """
@@ -722,6 +771,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._html(200, render_admin(load_rows(), session["csrf"], saved=query == "saved=1"))
             else:
                 self._html(200, render_login())
+        elif path == "/static/guest.js":
+            self._send(200, GUEST_JS.encode("utf-8"), "text/javascript; charset=utf-8")
         elif path == "/static/photos.js":
             self._send(200, PHOTOS_JS.encode("utf-8"), "text/javascript; charset=utf-8")
         elif path == "/admin/photos":
@@ -775,6 +826,9 @@ class Handler(BaseHTTPRequestHandler):
             self._redirect(GUEST_PATH)
         elif rest.startswith("/photo/"):
             self._send_photo(FULL_PHOTOS_DIR, unquote(rest[len("/photo/"):]))
+        elif rest.startswith("/download/"):
+            # The Download button. Counted each time, so it is never answered from the browser's cache.
+            self._send_photo(FULL_PHOTOS_DIR, unquote(rest[len("/download/"):]), download=True)
         elif rest.startswith("/thumb/"):
             # The small copy keeps the page quick; fall back to the full-size picture if there is none.
             name = unquote(rest[len("/thumb/"):])
@@ -783,7 +837,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
-    def _send_photo(self, directory, name):
+    def _send_photo(self, directory, name, download=False):
         # Only names that list_photos() itself returned are served, so a request can never
         # reach a file outside the photo folder.
         if name not in (list_photos(directory) or []):
@@ -794,9 +848,15 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self.send_error(404)
             return
+        headers = [("Cache-Control", "private, max-age=3600")]
+        if download:
+            headers = [("Cache-Control", "no-store"),
+                       ("Content-Disposition", f"attachment; filename*=UTF-8''{quote(name, safe='')}")]
+            if self.command == "GET":
+                count_download(name)
         with fh:
             self._send(200, fh, PHOTO_TYPES[os.path.splitext(name)[1].lower()],
-                       headers=[("Cache-Control", "private, max-age=3600")], length=os.fstat(fh.fileno()).st_size)
+                       headers=headers, length=os.fstat(fh.fileno()).st_size)
 
     def do_POST(self):
         path = self.path.partition("?")[0]

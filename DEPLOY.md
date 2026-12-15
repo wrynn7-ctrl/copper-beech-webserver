@@ -122,6 +122,7 @@ the home network. See section 9.
 | What | Where | Back up? | If lost |
 |---|---|---|---|
 | Sign-up submissions (names, emails, phone numbers, picture numbers) | `/var/lib/photobooth/submissions.csv` | **Yes.** Personal data. | Gone for good. The mailing list is built from it. |
+| Download counts (file name and a number; nothing about who) | `/var/lib/photobooth/download_counts.json` | Optional | The counters start again from zero. |
 | Photographer's password, as a salted hash | `/var/lib/photobooth/admin_password.hash` | Optional | Server will not start until `sudo photobooth set-password` is run. |
 | Guests' password, as a salted hash | `/var/lib/photobooth/guest_password.hash` | Optional | `/merrychristmas` shows "not ready" until `sudo photobooth set-guest-password` is run. |
 | Pictures (copies) | `/srv/photobooth/small/`, `/srv/photobooth/full/` | No | Copy them in again; the originals stay with the owner. |
